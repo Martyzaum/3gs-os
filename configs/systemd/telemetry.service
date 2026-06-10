@@ -1,0 +1,49 @@
+# ============================================================================
+# telemetry.service — coleta e gravação de telemetria (processo CRÍTICO)
+#
+# Demonstra, em um único unit file, as três frentes de proteção de um
+# processo crítico: escalonamento RT, blindagem contra OOM e I/O síncrono.
+#
+# Instalação: /etc/systemd/system/telemetry.service
+# ============================================================================
+[Unit]
+Description=Coleta de telemetria e health monitoring (TM/TC)
+# Telemetria sobe antes do payload: sem TM/TC não há missão.
+Before=payload-ml.service
+
+[Service]
+ExecStart=/usr/bin/telemetryd --output /var/data/telemetry --fsync-policy critical
+Restart=always
+# Backoff curto: telemetria caída por mais de alguns segundos é inaceitável.
+RestartSec=2
+
+# --- Confinamento de recursos -----------------------------------------------
+# Herda MemoryMin/CPUWeight/AllowedCPUs/IOWeight do critical.slice.
+Slice=critical.slice
+
+# --- Escalonamento de CPU ----------------------------------------------------
+# SCHED_FIFO prio 80: preempta QUALQUER tarefa SCHED_OTHER imediatamente.
+# No kernel PREEMPT_RT as IRQs viram threads com prio padrão 50; com 80,
+# a telemetria vence até o tratamento de interrupções comuns — apenas as
+# IRQs que o integrador promover explicitamente acima de 80 (ex.: a do
+# barramento do ADCS) passam na frente.
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=80
+
+# --- Blindagem contra OOM ----------------------------------------------------
+# -1000 = imune ao OOM killer: o kernel NUNCA escolhe este processo como
+# vítima, aconteça o que acontecer nos outros cgroups.
+OOMScoreAdjust=-1000
+# Trava todas as páginas do processo na RAM (equivale a mlockall(MCL_CURRENT
+# |MCL_FUTURE)): nem o caminho de reclaim nem a zram tocam neste processo.
+LimitMEMLOCK=infinity
+MemoryKSM=no
+
+# --- Robustez ------------------------------------------------------------------
+# Watchdog de software do systemd: o daemon precisa "pingar" (sd_notify
+# WATCHDOG=1) a cada <15 s, senão é morto e reiniciado — protege contra
+# deadlock interno, complementando o watchdog de HARDWARE que protege
+# contra travamento do kernel inteiro.
+WatchdogSec=15
+NotifyAccess=main
+Type=notify

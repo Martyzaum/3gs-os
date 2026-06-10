@@ -1,0 +1,42 @@
+# ============================================================================
+# payload-ml.service — inferência de ML a bordo (processo SECUNDÁRIO)
+#
+# Detecção de queimadas/desmatamento/estresse hídrico sobre as imagens
+# multiespectrais. Totalmente sacrificável e reiniciável: o design ASSUME
+# que este processo pode ser morto pelo OOM killer ou throttled a qualquer
+# momento, sem efeito sobre a segurança do satélite.
+#
+# Instalação: /etc/systemd/system/payload-ml.service
+# ============================================================================
+[Unit]
+Description=Inferencia ML de borda (deteccao ambiental)
+# Só inicia depois que a telemetria está de pé.
+After=telemetry.service
+Wants=telemetry.service
+# Circuit breaker: 5 crashes em 10 min => systemd desiste e deixa o serviço
+# parado até o solo investigar — evita crash-loop queimando energia.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/edge-inference --model /opt/models/env-monitor.tflite \
+          --input /var/data/frames --output /var/data/results
+# Herda MemoryHigh/MemoryMax/CPUWeight=100/AllowedCPUs=1-3/IOWeight do slice.
+Slice=payload.slice
+
+# --- Escalonamento -----------------------------------------------------------
+# Classe SCHED_IDLE: só roda quando não há absolutamente mais nada para
+# fazer nos cores 1-3. Com o CPUWeight=100 do slice, é dupla garantia.
+CPUSchedulingPolicy=idle
+# I/O também em classe idle (complementa o IOWeight=100 do slice).
+IOSchedulingClass=idle
+
+# --- Postura diante de falhas -------------------------------------------------
+# +900: se houver OOM em qualquer escopo que inclua este processo, ele é
+# SEMPRE a primeira vítima da lista.
+OOMScoreAdjust=900
+# Política de OOM do systemd: se o cgroup levar OOM kill, reinicia o serviço
+# (com backoff) em vez de deixá-lo morto.
+OOMPolicy=kill
+Restart=on-failure
+RestartSec=30

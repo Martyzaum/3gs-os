@@ -1,0 +1,53 @@
+# ============================================================================
+# fstab.example — layout de armazenamento do OBC
+#
+# Princípios:
+#   1. Sistema operacional IMUTÁVEL e à prova de corrupção (squashfs ro + A/B)
+#   2. Estado volátil em RAM (tmpfs) — zero wear, zera a cada boot
+#   3. Dados de missão em ext4 data=journal — sobrevivem a queda de energia
+#
+# Layout físico:
+#   NOR flash  : bootloader + kernel A/B (fora do fstab; gerido pelo U-Boot)
+#   eMMC 32 GB : p1/p2 = rootfs A/B (squashfs)   p3 = /var/data (ext4)
+# ============================================================================
+
+# --- ROOTFS: squashfs SOMENTE-LEITURA ----------------------------------------
+# A raiz é uma imagem squashfs comprimida e read-only. Consequências:
+#   * impossível corromper o SO por queda de energia (nunca há escrita);
+#   * zero desgaste de flash pelo sistema;
+#   * atualização = gravar a imagem nova na partição B e trocar o ponteiro
+#     do bootloader (atômico; se o boot B falhar 3x, o U-Boot volta para A).
+# O initramfs monta a raiz e cria o overlay abaixo antes do switch_root.
+/dev/mmcblk0p1  /                  squashfs  ro,defaults                                    0 0
+
+# --- OVERLAY DE ESCRITA EM RAM ------------------------------------------------
+# Diretórios que o userspace insiste em escrever (/etc, /var/log, /tmp...)
+# recebem um overlayfs com upperdir em tmpfs: as escritas vão para a RAM
+# e desaparecem no reboot — o satélite SEMPRE acorda em estado conhecido.
+# (No sistema real isso é feito pelo initramfs; linhas ilustrativas:)
+tmpfs           /run/overlay       tmpfs     size=64M,mode=0755                             0 0
+overlay         /etc               overlay   lowerdir=/etc,upperdir=/run/overlay/etc/upper,workdir=/run/overlay/etc/work    0 0
+overlay         /var/log           overlay   lowerdir=/var/log,upperdir=/run/overlay/log/upper,workdir=/run/overlay/log/work 0 0
+tmpfs           /tmp               tmpfs     size=32M,mode=1777                             0 0
+
+# --- DADOS DE MISSÃO: ext4 data=journal ---------------------------------------
+# Única partição gravável persistente. Opções:
+#   data=journal : dados E metadados passam pelo journal — após queda de
+#                  energia, cada arquivo está inteiro na versão antiga ou na
+#                  nova, nunca pela metade. Custo: cada bloco é escrito 2x;
+#                  aceitável porque o gargalo aqui é integridade, não vazão.
+#   commit=5     : journal descarregado a cada 5 s — janela máxima de perda
+#                  de dados não-fsyncados (telemetria crítica usa fsync
+#                  explícito e não depende deste prazo).
+#   noatime      : não gravar timestamp de acesso — cada LEITURA geraria uma
+#                  ESCRITA na flash; é a otimização de wear mais barata.
+#   errors=remount-ro : qualquer inconsistência detectada => remonta somente-
+#                  leitura na hora, preservando o que existe para análise,
+#                  em vez de continuar escrevendo sobre um FS doente.
+/dev/mmcblk0p3  /var/data          ext4      rw,noatime,data=journal,commit=5,errors=remount-ro  0 2
+
+# Nota sobre alternativa considerada: F2FS é flash-friendly (log-structured,
+# menos write amplification), mas o modo data=journal do ext4 dá garantia
+# mais forte de integridade do CONTEÚDO em power-loss, e a eMMC já faz seu
+# próprio wear leveling no FTL. Para NOR flash crua (sem FTL), a escolha
+# seria UBIFS sobre UBI, que faz wear leveling em software.

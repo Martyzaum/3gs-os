@@ -1,0 +1,42 @@
+# ============================================================================
+# payload.slice — partição de recursos do PAYLOAD (carga útil reiniciável)
+# (inferência de ML sobre imagens multiespectrais, compressão, indexação)
+#
+# Filosofia: o payload é a razão de existir do satélite, mas é 100%
+# SACRIFICÁVEL a qualquer momento — perder um frame de inferência custa
+# nada; perder telemetria ou o controle de atitude custa a missão.
+#
+# Instalação: /etc/systemd/system/payload.slice
+# ============================================================================
+[Unit]
+Description=Carga util reiniciavel (inferencia ML, compressao de imagens)
+Before=slices.target
+
+[Slice]
+# --- MEMÓRIA -----------------------------------------------------------------
+# memory.high (throttle suave): ao passar de 384 MB o kernel começa a
+# reclamar páginas deste cgroup agressivamente e a desacelerar as alocações —
+# o payload sente a pressão ANTES de virar emergência.
+MemoryHigh=384M
+# memory.max (teto duro): em 512 MB, alocações falham/OOM killer age DENTRO
+# do cgroup. O OOM fica confinado: mata o processo de ML (que o systemd
+# reinicia com backoff), sem nem encostar no resto do sistema.
+MemoryMax=512M
+# Payload pode usar a zram à vontade — é exatamente para ele que ela existe.
+MemorySwapMax=256M
+
+# --- CPU ---------------------------------------------------------------------
+# Peso mínimo prático: o payload usa TODA a CPU ociosa (cores 1-3), mas cede
+# instantaneamente quando qualquer coisa de peso maior precisa rodar.
+CPUWeight=100
+# Cores 1-3 apenas; o core 0 é território exclusivo do critical.slice.
+AllowedCPUs=1-3
+# Teto absoluto de 280% (de 300% disponíveis nos 3 cores): sobra sempre uma
+# folga térmica/energética — CPU a 100% contínuo estoura o orçamento de
+# potência do satélite e derruba a margem da bateria nos eclipses.
+CPUQuota=280%
+
+# --- I/O ---------------------------------------------------------------------
+# Peso baixo: dumps de imagem para a eMMC são throttled se a telemetria
+# estiver gravando (IOWeight 10000 no critical.slice).
+IOWeight=100

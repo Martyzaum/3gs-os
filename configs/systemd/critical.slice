@@ -1,0 +1,39 @@
+# ============================================================================
+# critical.slice — partição de recursos dos processos CRÍTICOS do satélite
+# (telemetria/TM-TC, controle de atitude ADCS, watchdog feeder, gestor EPS)
+#
+# Instalação: /etc/systemd/system/critical.slice
+# cgroups v2: cada diretiva abaixo mapeia para um arquivo de controle do
+# cgroup criado em /sys/fs/cgroup/critical.slice/
+# ============================================================================
+[Unit]
+Description=Processos criticos de voo (telemetria, ADCS, watchdog)
+Before=slices.target
+
+[Slice]
+# --- MEMÓRIA -----------------------------------------------------------------
+# memory.min: 192 MB de RAM RESERVADA. Mesmo sob pressão extrema causada por
+# outros cgroups, o kernel NÃO reclama páginas deste slice abaixo desse piso.
+# É a garantia de que o working set crítico permanece residente.
+MemoryMin=192M
+# Teto de sanidade: se um processo crítico vazar memória, ele é contido antes
+# de comprometer o sistema todo (vazamento é tratado por restart do serviço).
+MemoryMax=384M
+# Swap proibido para os críticos: latência de página trocada é inaceitável
+# no loop de controle (complementa o mlockall() feito pelo próprio processo).
+MemorySwapMax=0
+
+# --- CPU ---------------------------------------------------------------------
+# Peso 9000 (vs 100 do payload.slice): na disputa por CPU em SCHED_OTHER,
+# os críticos recebem ~99% do tempo. As tarefas que rodam em SCHED_FIFO
+# nem entram nessa conta — RT sempre preempta a classe normal.
+CPUWeight=9000
+# Afinidade: críticos rodam APENAS no core 0, que o kernel inicializa com
+# isolcpus=domain,managed_irq,0 + irqaffinity=1-3 na cmdline (ver README).
+# Nenhuma IRQ de payload e nenhuma tarefa comum é agendada nesse core.
+AllowedCPUs=0
+
+# --- I/O ---------------------------------------------------------------------
+# Peso máximo de I/O: a gravação do log de telemetria nunca espera atrás
+# do dump de imagens multiespectrais do payload.
+IOWeight=10000
